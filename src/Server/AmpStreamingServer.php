@@ -129,10 +129,17 @@ final class AmpStreamingServer
         for ($i = 1; $i < $workers; $i++) {
             $pid = \pcntl_fork();
             if ($pid === 0) {
-                $this->runServer($host, $port, reusePort: true, announce: false);
+                // Always exit, never return: returning — or unwinding on a throw — would
+                // run the caller's post-listen() code, its destructors and its shutdown
+                // functions once per worker. A worker that cannot serve says so and exits
+                // non-zero so a supervisor can tell it apart from a clean shutdown.
+                try {
+                    $this->runServer($host, $port, reusePort: true, announce: false);
+                } catch (Throwable $e) {
+                    \fwrite(\STDERR, 'worker failed: ' . $e->getMessage() . "\n");
+                    exit(1);
+                }
 
-                // Exit rather than return: returning would run the caller's post-listen()
-                // code, its destructors and its shutdown functions once per worker.
                 exit(0);
             }
             if ($pid > 0) {
