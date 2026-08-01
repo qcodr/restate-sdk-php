@@ -8,10 +8,6 @@
 [![Total Downloads](https://img.shields.io/packagist/dt/qcodr/restate-sdk-php.svg)](https://packagist.org/packages/qcodr/restate-sdk-php)
 [![PHP Version](https://img.shields.io/packagist/php-v/qcodr/restate-sdk-php.svg)](https://packagist.org/packages/qcodr/restate-sdk-php)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-<!-- Code quality grade — connect the repo on https://app.codacy.com, then replace
-     CODACY_PROJECT_ID with the project id from the badge snippet and uncomment:
-[![Codacy Badge](https://app.codacy.com/project/badge/Grade/CODACY_PROJECT_ID)](https://app.codacy.com/gh/qcodr/restate-sdk-php/dashboard)
--->
 
 A pure-PHP SDK for [Restate](https://restate.dev) — durable execution for
 **Services**, **Virtual Objects**, and **Workflows**. It mirrors the
