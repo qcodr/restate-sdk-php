@@ -88,46 +88,26 @@ final class RestateContext implements WorkflowContext, SharedWorkflowContext
 
     public function run(string $name, callable $action, ?RunOptions $options = null): mixed
     {
-        $completionId = $this->vm->sysRun($name);
-
-        if ($this->vm->isCompletionReady($completionId)) {
-            return $this->completionFuture($completionId)->await();
-        }
-
-        try {
-            $result = $action();
-        } catch (TerminalException $e) {
-            $this->vm->proposeRunCompletionFailure($completionId, new Failure($e->statusCode(), $e->getMessage(), $e->metadata));
-
-            // In request/response, awaiting the just-proposed (not-yet-replayed)
-            // completion writes the suspension and unwinds; in streaming it parks until
-            // the runtime echoes the completion, where await() raises the terminal
-            // failure carried by it.
-            return $this->completionFuture($completionId)->await();
-        } catch (Throwable $e) {
-            return $this->handleRunFailure($completionId, $e, $options?->retryPolicy);
-        }
-
-        try {
-            $serialized = $this->serde->serialize($result);
-        } catch (SerializationException $e) {
-            // A non-serializable result must fail terminally, not retry forever: the
-            // RunCommand is already journaled, so without a proposed completion the
-            // invocation would re-run the closure on every attempt.
-            $this->vm->proposeRunCompletionFailure(
-                $completionId,
-                new Failure(TerminalException::DEFAULT_CODE, 'run result is not serializable: ' . $e->getMessage()),
-            );
-
-            return $this->completionFuture($completionId)->await();
-        }
-
-        $this->vm->proposeRunCompletionSuccess($completionId, $serialized);
-
-        return $this->completionFuture($completionId)->await();
+        return $this->runFuture($name, $action, $options)->await();
     }
 
-    public function runAsync(string $name, callable $action): DurableFuture
+    public function runAsync(string $name, callable $action, ?RunOptions $options = null): DurableFuture
+    {
+        return $this->runFuture($name, $action, $options);
+    }
+
+    /**
+     * Journals the RunCommand, executes the closure at most once (never on replay) and
+     * proposes its result, returning the future that resolves to it.
+     *
+     * {@see run} awaits that future immediately; {@see runAsync} hands it back so the run
+     * can be composed with other futures. Sharing this body is what keeps the two from
+     * drifting — in particular the non-terminal branch below, which applies the retry
+     * policy identically for both.
+     *
+     * @param callable():mixed $action
+     */
+    private function runFuture(string $name, callable $action, ?RunOptions $options): DurableFuture
     {
         $completionId = $this->vm->sysRun($name);
 
@@ -139,20 +119,26 @@ final class RestateContext implements WorkflowContext, SharedWorkflowContext
         try {
             $result = $action();
         } catch (TerminalException $e) {
+            // In request/response, awaiting the just-proposed (not-yet-replayed)
+            // completion writes the suspension and unwinds; in streaming it parks until
+            // the runtime echoes the completion, where await() raises the terminal
+            // failure carried by it.
             $this->vm->proposeRunCompletionFailure(
                 $completionId,
                 new Failure($e->statusCode(), $e->getMessage(), $e->metadata),
             );
 
             return $this->completionFuture($completionId);
+        } catch (Throwable $e) {
+            return $this->handleRunFailure($completionId, $e, $options?->retryPolicy);
         }
 
         try {
             $serialized = $this->serde->serialize($result);
         } catch (SerializationException $e) {
-            // A non-serializable result fails terminally rather than re-running forever
-            // (see run()): the RunCommand is journaled, so a missing completion would
-            // re-execute the closure on every attempt.
+            // A non-serializable result must fail terminally, not retry forever: the
+            // RunCommand is already journaled, so without a proposed completion the
+            // invocation would re-run the closure on every attempt.
             $this->vm->proposeRunCompletionFailure(
                 $completionId,
                 new Failure(TerminalException::DEFAULT_CODE, 'run result is not serializable: ' . $e->getMessage()),
@@ -175,7 +161,7 @@ final class RestateContext implements WorkflowContext, SharedWorkflowContext
      * a terminal failure once attempts are exhausted, or reports a retryable attempt
      * failure carrying a computed backoff so the whole invocation re-runs the closure.
      */
-    private function handleRunFailure(int $completionId, Throwable $error, ?RetryPolicy $policy): mixed
+    private function handleRunFailure(int $completionId, Throwable $error, ?RetryPolicy $policy): DurableFuture
     {
         if ($policy === null || $policy->maxAttempts === null) {
             throw $error;
@@ -188,9 +174,10 @@ final class RestateContext implements WorkflowContext, SharedWorkflowContext
                 new Failure(TerminalException::DEFAULT_CODE, $error->getMessage()),
             );
 
-            // The proposed failure is terminal; in request/response await() writes the
-            // suspension and unwinds, in streaming it raises the carried failure.
-            return $this->completionFuture($completionId)->await();
+            // The proposed failure is terminal; awaiting the returned future writes the
+            // suspension and unwinds (request/response) or raises the carried failure
+            // (streaming). runAsync() defers that await to the caller.
+            return $this->completionFuture($completionId);
         }
 
         $this->logger->warning('Durable run failed (retryable): ' . $error->getMessage(), ['exception' => $error]);
