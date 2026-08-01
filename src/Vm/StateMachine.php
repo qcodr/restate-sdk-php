@@ -33,6 +33,7 @@ use Qcodr\Restate\Sdk\Protocol\Message\OutgoingMessage;
 use Qcodr\Restate\Sdk\Protocol\Message\OutputCommand;
 use Qcodr\Restate\Sdk\Protocol\Message\PeekPromiseCommand;
 use Qcodr\Restate\Sdk\Protocol\Message\ProposeRunCompletion;
+use Qcodr\Restate\Sdk\Protocol\Message\ProposeRunCompletionAck;
 use Qcodr\Restate\Sdk\Protocol\Message\RunCommand;
 use Qcodr\Restate\Sdk\Protocol\Message\SendSignalCommand;
 use Qcodr\Restate\Sdk\Protocol\Message\SetStateCommand;
@@ -88,13 +89,15 @@ final class StateMachine
     /** @var array<string, Notification> named signals keyed by their user-chosen name */
     private array $namedSignals = [];
     /**
-     * Invocation-id completion ids of the calls this handler has issued, in order. On
-     * cancellation they are used to propagate the cancel to those child invocations
-     * (implicit cancellation), so a cancelled parent tears down the calls it spawned.
+     * The calls this handler has issued, in order: invocation-id completion id => result
+     * completion id. On cancellation they are used to propagate the cancel to the child
+     * invocations still in flight (implicit cancellation), so a cancelled parent tears
+     * down the calls it is blocked on. The result completion id is what tells the two
+     * apart — a call whose result already landed has nothing left to cancel.
      *
-     * @var list<int>
+     * @var array<int, int>
      */
-    private array $trackedInvocationIdCompletions = [];
+    private array $trackedCallCompletions = [];
     /**
      * Proposed `ctx.run` results awaiting the runtime's `ProposeRunCompletionAck`, keyed by
      * completion id. Over streaming the runtime confirms a proposal with a lightweight ack
@@ -244,7 +247,7 @@ final class StateMachine
                 );
             } elseif ($type === MessageType::ProposeRunCompletionAck) {
                 // The runtime confirmed a proposed run; resolve it from the stashed value.
-                $this->resolveProposedRun(Notification::decode($frame->payload)->completionId);
+                $this->resolveProposedRun(ProposeRunCompletionAck::decode($frame->payload)->completionId);
             }
         }
 
@@ -473,7 +476,7 @@ final class StateMachine
             $headers,
         ));
         // Remember the callee so a cancel of this handler propagates to it.
-        $this->trackedInvocationIdCompletions[] = $invocationIdCompletionId;
+        $this->trackedCallCompletions[$invocationIdCompletionId] = $resultCompletionId;
 
         return [$invocationIdCompletionId, $resultCompletionId];
     }
@@ -658,20 +661,27 @@ final class StateMachine
 
     /**
      * Fails the current await with {@see CancelledException}, first propagating the cancel
-     * to the calls this handler issued (implicit cancellation): every tracked callee whose
-     * invocation id is already known is sent the built-in CANCEL signal, so a cancelled
+     * to the child invocations still in flight (implicit cancellation), so a cancelled
      * parent tears down the children it is blocked on rather than leaking them. Mirrors the
      * cancellation branch of sdk-shared-core's `do_await`.
+     *
+     * A tracked call is cancelled only when BOTH hold: its result completion has not
+     * landed (it is genuinely still running) and its invocation id is known (there is an
+     * address to send to). Skipping finished calls keeps the emitted commands proportional
+     * to the in-flight children rather than to every call the invocation ever made.
      */
     public function raiseCancellation(): never
     {
-        foreach ($this->trackedInvocationIdCompletions as $completionId) {
-            $invocationId = ($this->completions[$completionId] ?? null)?->invocationId;
+        foreach ($this->trackedCallCompletions as $invocationIdCompletionId => $resultCompletionId) {
+            if (isset($this->completions[$resultCompletionId])) {
+                continue; // already finished; nothing left to cancel
+            }
+            $invocationId = ($this->completions[$invocationIdCompletionId] ?? null)?->invocationId;
             if ($invocationId !== null) {
                 $this->recordCommand(SendSignalCommand::cancel($invocationId));
             }
         }
-        $this->trackedInvocationIdCompletions = [];
+        $this->trackedCallCompletions = [];
 
         throw new CancelledException();
     }
@@ -887,7 +897,7 @@ final class StateMachine
     public function writeSuspension(Future $awaitTree): void
     {
         $this->appendOutput(new SuspensionMessage($awaitTree));
-        $this->state = VmState::Closed;
+        $this->markClosed();
     }
 
     /**
@@ -917,7 +927,20 @@ final class StateMachine
     public function sysEnd(): void
     {
         $this->appendOutput(new EndMessage());
+        $this->markClosed();
+    }
+
+    /**
+     * Ends the slice. Besides flipping the state this releases the un-acked run proposals:
+     * once the slice is over the runtime resolves those runs from the journal on the next
+     * one, so a late {@see ProposeRunCompletionAck} must not promote a stale stashed value
+     * into the completion table — and nothing keeps the values alive for a VM that never
+     * receives its acks.
+     */
+    private function markClosed(): void
+    {
         $this->state = VmState::Closed;
+        $this->pendingRunResults = [];
     }
 
     public function notifyError(
@@ -935,7 +958,7 @@ final class StateMachine
             $nextRetryDelayMillis,
             $behavior,
         ));
-        $this->state = VmState::Closed;
+        $this->markClosed();
     }
 
     public function takeOutput(): string

@@ -211,8 +211,8 @@ final class JournalBuilder
 
     /**
      * Adds the control-frame ack the runtime sends in reply to a `ProposeRunCompletion`
-     * (which sets REQUESTED_ACK). The SDK reads and ignores it — the resolved value
-     * arrives separately as a {@see MessageType::RunCompletion} notification.
+     * (which sets REQUESTED_ACK). Over streaming the ack is the resolution: it carries
+     * only the completion id, and the SDK promotes the value it stashed when it proposed.
      */
     public function proposeRunCompletionAck(int $completionId): self
     {
