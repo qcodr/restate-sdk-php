@@ -7,7 +7,6 @@ namespace Qcodr\Restate\Sdk\Tests\Unit\Context;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 use Qcodr\Restate\Sdk\Context\ContextRand;
-use Qcodr\Restate\Sdk\Context\DurableFuture;
 use Qcodr\Restate\Sdk\Context\RestateContext;
 use Qcodr\Restate\Sdk\Context\RetryPolicy;
 use Qcodr\Restate\Sdk\Context\RunOptions;
@@ -55,7 +54,6 @@ final class RunAsyncAndNamedSignalsTest extends TestCase
             return 'fresh';
         });
 
-        self::assertInstanceOf(DurableFuture::class, $future);
         self::assertSame('stored', $future->await());
         self::assertFalse($invoked, 'a replayed run must not re-execute its action');
     }
@@ -66,7 +64,9 @@ final class RunAsyncAndNamedSignalsTest extends TestCase
 
         $future = $ctx->runAsync('step', static fn (): string => 'value');
 
-        self::assertInstanceOf(DurableFuture::class, $future);
+        // The run is journaled but unresolved: over streaming the value only lands once
+        // the runtime acks the proposal.
+        self::assertFalse($future->isReady());
 
         // runAsync proposes but does NOT await: no suspension is emitted by it.
         $frames = $this->frames($vm);
@@ -122,7 +122,9 @@ final class RunAsyncAndNamedSignalsTest extends TestCase
             new RunOptions(RetryPolicy::exponential(100, 1000, maxAttempts: 1)),
         );
 
-        self::assertInstanceOf(DurableFuture::class, $future);
+        // A future is returned rather than the failure being raised here: runAsync defers
+        // the await to the caller even when the policy has already given up.
+        self::assertFalse($future->isReady());
 
         $frames = $this->frames($vm);
         self::assertSame(
