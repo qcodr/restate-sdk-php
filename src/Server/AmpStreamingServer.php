@@ -56,43 +56,23 @@ use function Amp\trapSignal;
  */
 final class AmpStreamingServer
 {
-    /**
-     * Per-stream and whole-connection idle ceilings handed to amphp's HTTP/2 driver, in
-     * seconds. amphp defaults these to 15s / 60s, which is wrong for this transport: a
-     * Restate invocation legitimately keeps its bidi stream open and idle while the handler
-     * is parked awaiting a completion, a signal, or a cancel the runtime may deliver much
-     * later, and the runtime never half-closes the request (so amphp never `suspend()`s the
-     * stream timer) while its HTTP/2 keep-alive PINGs only refresh the connection timer.
-     * At 15s amphp would otherwise `releaseStream(..., "Closing stream due to inactivity")`,
-     * making the body read throw mid-invocation and silently dropping a pending cancel.
-     * Raised well above the runtime's own inactivity/abort windows so Restate governs
-     * suspension; a dead peer is still detected immediately by the socket closing.
-     */
-    private const STREAM_IDLE_TIMEOUT_SECONDS = 3600;
-    private const CONNECTION_IDLE_TIMEOUT_SECONDS = 3600;
-
-    /**
-     * Connection / concurrency ceilings handed to amphp. The Restate runtime is a single
-     * trusted peer that opens one long-lived bidi connection per in-flight invocation, all
-     * from the same IP, so amphp's defaults (1000 total, 10 per IP, 1000 concurrent) are
-     * far too low: at ~10 the runtime is denied new connections ("too many existing
-     * connections"), which surfaces as broken-pipe / unexpected-frame errors and dropped
-     * invocations under load. Raised so the runtime — not amphp — governs how many
-     * invocations run at once.
-     */
-    private const CONNECTION_LIMIT = 100_000;
-    private const CONNECTION_LIMIT_PER_IP = 100_000;
-    private const CONCURRENCY_LIMIT = 100_000;
-
     private readonly RequestProcessor $processor;
     private readonly LoggerInterface $logger;
+    private readonly ServerLimits $limits;
 
+    /**
+     * @param ?ServerLimits $limits connection / concurrency / idle ceilings handed to
+     *                              amphp. Defaults are tuned for the Restate runtime as
+     *                              the only peer — see {@see ServerLimits} before exposing
+     *                              this endpoint more widely.
+     */
     public function __construct(
         private readonly Endpoint $endpoint,
         ?Serde $serde = null,
         ?Clock $clock = null,
         ?LoggerInterface $logger = null,
         bool $debug = false,
+        ?ServerLimits $limits = null,
     ) {
         if (!\class_exists(SocketHttpServer::class)) {
             throw new RuntimeException(
@@ -100,6 +80,7 @@ final class AmpStreamingServer
             );
         }
 
+        $this->limits = $limits ?? new ServerLimits();
         $this->logger = $logger ?? new NullLogger();
         $this->processor = new RequestProcessor(
             $endpoint,
@@ -148,9 +129,18 @@ final class AmpStreamingServer
         for ($i = 1; $i < $workers; $i++) {
             $pid = \pcntl_fork();
             if ($pid === 0) {
-                $this->runServer($host, $port, reusePort: true, announce: false);
+                // Always exit, never return: returning — or unwinding on a throw — would
+                // run the caller's post-listen() code, its destructors and its shutdown
+                // functions once per worker. A worker that cannot serve says so and exits
+                // non-zero so a supervisor can tell it apart from a clean shutdown.
+                try {
+                    $this->runServer($host, $port, reusePort: true, announce: false);
+                } catch (Throwable $e) {
+                    \fwrite(\STDERR, 'worker failed: ' . $e->getMessage() . "\n");
+                    exit(1);
+                }
 
-                return;
+                exit(0);
             }
             if ($pid > 0) {
                 $childPids[] = $pid;
@@ -171,9 +161,23 @@ final class AmpStreamingServer
         }
 
         // The parent serves too; when it is asked to stop it returns, then we stop the
-        // workers and reap them so none is left as a zombie.
-        $this->runServer($host, $port, reusePort: true, announce: false);
+        // workers and reap them so none is left as a zombie. The finally matters: if the
+        // parent's own server throws (bind failure, driver error) the children would
+        // otherwise survive it, still holding the port open through SO_REUSEPORT.
+        try {
+            $this->runServer($host, $port, reusePort: true, announce: false);
+        } finally {
+            self::stopWorkers($childPids);
+        }
+    }
 
+    /**
+     * Signals each worker to stop and waits for it, so none is left as a zombie.
+     *
+     * @param list<int> $childPids
+     */
+    private static function stopWorkers(array $childPids): void
+    {
         foreach ($childPids as $pid) {
             if (\function_exists('posix_kill')) {
                 \posix_kill($pid, \SIGTERM);
@@ -200,13 +204,13 @@ final class AmpStreamingServer
         // accepted (verified against a real runtime in the conformance suite).
         $server = SocketHttpServer::createForDirectAccess(
             $this->logger,
-            connectionLimit: self::CONNECTION_LIMIT,
-            connectionLimitPerIp: self::CONNECTION_LIMIT_PER_IP,
-            concurrencyLimit: self::CONCURRENCY_LIMIT,
+            connectionLimit: $this->limits->connectionLimit,
+            connectionLimitPerIp: $this->limits->connectionLimitPerIp,
+            concurrencyLimit: $this->limits->concurrencyLimit,
             httpDriverFactory: new DefaultHttpDriverFactory(
                 $this->logger,
-                streamTimeout: self::STREAM_IDLE_TIMEOUT_SECONDS,
-                connectionTimeout: self::CONNECTION_IDLE_TIMEOUT_SECONDS,
+                streamTimeout: $this->limits->streamIdleTimeoutSeconds,
+                connectionTimeout: $this->limits->connectionIdleTimeoutSeconds,
                 allowHttp2Upgrade: true,
             ),
         );

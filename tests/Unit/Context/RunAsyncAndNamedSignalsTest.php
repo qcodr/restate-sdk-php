@@ -7,8 +7,9 @@ namespace Qcodr\Restate\Sdk\Tests\Unit\Context;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 use Qcodr\Restate\Sdk\Context\ContextRand;
-use Qcodr\Restate\Sdk\Context\DurableFuture;
 use Qcodr\Restate\Sdk\Context\RestateContext;
+use Qcodr\Restate\Sdk\Context\RetryPolicy;
+use Qcodr\Restate\Sdk\Context\RunOptions;
 use Qcodr\Restate\Sdk\Context\SystemClock;
 use Qcodr\Restate\Sdk\Error\TerminalException;
 use Qcodr\Restate\Sdk\Protocol\Frame;
@@ -23,6 +24,7 @@ use Qcodr\Restate\Sdk\Serde\JsonSerde;
 use Qcodr\Restate\Sdk\Tests\Support\JournalBuilder;
 use Qcodr\Restate\Sdk\Vm\StateMachine;
 use Qcodr\Restate\Sdk\Vm\SuspendException;
+use RuntimeException;
 
 /**
  * Covers the async run future ({@see RestateContext::runAsync}) and the named-signal
@@ -52,7 +54,6 @@ final class RunAsyncAndNamedSignalsTest extends TestCase
             return 'fresh';
         });
 
-        self::assertInstanceOf(DurableFuture::class, $future);
         self::assertSame('stored', $future->await());
         self::assertFalse($invoked, 'a replayed run must not re-execute its action');
     }
@@ -63,7 +64,9 @@ final class RunAsyncAndNamedSignalsTest extends TestCase
 
         $future = $ctx->runAsync('step', static fn (): string => 'value');
 
-        self::assertInstanceOf(DurableFuture::class, $future);
+        // The run is journaled but unresolved: over streaming the value only lands once
+        // the runtime acks the proposal.
+        self::assertFalse($future->isReady());
 
         // runAsync proposes but does NOT await: no suspension is emitted by it.
         $frames = $this->frames($vm);
@@ -95,6 +98,66 @@ final class RunAsyncAndNamedSignalsTest extends TestCase
         $failure = Failure::decode($failureBytes);
         self::assertSame(418, $failure->code);
         self::assertSame('boom', $failure->message);
+    }
+
+    public function testRunAsyncWithNonTerminalErrorAndNoPolicyPropagates(): void
+    {
+        [, $ctx] = $this->build((new JournalBuilder())->input('1'));
+
+        // Matches run(): without a bounded policy a transient failure fails the whole
+        // attempt, so the runtime re-invokes and the closure runs again.
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('transient');
+
+        $ctx->runAsync('step', static fn (): mixed => throw new RuntimeException('transient'));
+    }
+
+    public function testRunAsyncWithExhaustedRetryPolicyProposesTerminalFailure(): void
+    {
+        [$vm, $ctx] = $this->build((new JournalBuilder())->input('1'));
+
+        $future = $ctx->runAsync(
+            'step',
+            static fn (): mixed => throw new RuntimeException('transient'),
+            new RunOptions(RetryPolicy::exponential(100, 1000, maxAttempts: 1)),
+        );
+
+        // A future is returned rather than the failure being raised here: runAsync defers
+        // the await to the caller even when the policy has already given up.
+        self::assertFalse($future->isReady());
+
+        $frames = $this->frames($vm);
+        self::assertSame(
+            [MessageType::RunCommand, MessageType::ProposeRunCompletion],
+            $this->typesOf($frames),
+            'an exhausted policy proposes a terminal run failure without awaiting',
+        );
+
+        $failureBytes = self::fields(self::frameOfType($frames, MessageType::ProposeRunCompletion)->payload)[15];
+        self::assertIsString($failureBytes);
+        self::assertSame('transient', Failure::decode($failureBytes)->message);
+    }
+
+    public function testRunAsyncWithRemainingRetryBudgetEmitsRetryableErrorAndUnwinds(): void
+    {
+        [$vm, $ctx] = $this->build((new JournalBuilder())->input('1'));
+
+        try {
+            $ctx->runAsync(
+                'step',
+                static fn (): mixed => throw new RuntimeException('transient'),
+                new RunOptions(RetryPolicy::exponential(100, 1000, maxAttempts: 5)),
+            );
+            self::fail('a retryable run failure must unwind with a SuspendException');
+        } catch (SuspendException) {
+            // The ErrorMessage already closed the stream; no suspension frame follows.
+        }
+
+        self::assertSame(
+            [MessageType::RunCommand, MessageType::Error],
+            $this->typesOf($this->frames($vm)),
+            'a retryable attempt failure closes the slice with an ErrorMessage',
+        );
     }
 
     // --- createSignal() (receive) ---

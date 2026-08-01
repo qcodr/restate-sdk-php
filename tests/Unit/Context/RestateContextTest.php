@@ -58,8 +58,16 @@ final class RestateContextTest extends TestCase
             $ctx->requestHeaders(),
         );
         self::assertNotNull($ctx->traceContext());
-        self::assertInstanceOf(ContextRand::class, $ctx->random());
-        self::assertInstanceOf(LoggerInterface::class, $ctx->logger());
+        self::assertSame(
+            $ctx->random(),
+            $ctx->random(),
+            'the deterministic RNG is one seeded instance per invocation, not re-seeded per call',
+        );
+        self::assertNotSame(
+            $ctx->logger(),
+            $ctx->logger(),
+            'each logger() wraps the replay state as it is when asked, so it cannot go stale',
+        );
     }
 
     public function testTraceContextIsNullWithoutTraceparent(): void
@@ -319,18 +327,42 @@ final class RestateContextTest extends TestCase
     {
         [, $ctx] = $this->build((new JournalBuilder())->input('1'));
 
-        self::assertInstanceOf(DurableFuture::class, $ctx->serviceCallAsync('S', 'h', null));
-        self::assertInstanceOf(DurableFuture::class, $ctx->objectCallAsync('O', 'k', 'h', null));
-        self::assertInstanceOf(DurableFuture::class, $ctx->workflowCallAsync('W', 'k', 'h', null));
+        $futures = [
+            $ctx->serviceCallAsync('S', 'h', null),
+            $ctx->objectCallAsync('O', 'k', 'h', null),
+            $ctx->workflowCallAsync('W', 'k', 'h', null),
+        ];
+
+        // Every variant journals its own call, so each future owns a distinct result
+        // completion: sysCall allocates the invocation-id id first, the result id second.
+        self::assertSame(
+            [2, 4, 6],
+            \array_map(static fn (DurableFuture $future): int => $future->id(), $futures),
+        );
     }
 
     public function testCallHandleVariantsReturnHandles(): void
     {
         [, $ctx] = $this->build((new JournalBuilder())->input('1'));
 
-        self::assertInstanceOf(CallHandle::class, $ctx->serviceCallHandle('S', 'h', null));
-        self::assertInstanceOf(CallHandle::class, $ctx->objectCallHandle('O', 'k', 'h', null));
-        self::assertInstanceOf(CallHandle::class, $ctx->workflowCallHandle('W', 'k', 'h', null));
+        $handles = [
+            $ctx->serviceCallHandle('S', 'h', null),
+            $ctx->objectCallHandle('O', 'k', 'h', null),
+            $ctx->workflowCallHandle('W', 'k', 'h', null),
+        ];
+
+        // Each handle exposes the two completions its own call allocated, invocation id
+        // before result, and no ids are shared between variants.
+        self::assertSame(
+            [[1, 2], [3, 4], [5, 6]],
+            \array_map(
+                static fn (CallHandle $handle): array => [
+                    $handle->invocationId()->id(),
+                    $handle->result()->id(),
+                ],
+                $handles,
+            ),
+        );
     }
 
     // --- Combinators ---
@@ -657,7 +689,6 @@ final class RestateContextTest extends TestCase
 
         $awakeable = $ctx->awakeable();
 
-        self::assertInstanceOf(Awakeable::class, $awakeable);
         self::assertStringStartsWith('sign_1', $awakeable->id());
     }
 

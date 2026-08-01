@@ -69,9 +69,14 @@ interface Context
      * concurrently (e.g. raced via {@see select} / {@see awaitAll} against timers,
      * calls or signals). Await the returned future to obtain the value.
      *
+     * Failure handling matches {@see run}: a {@see TerminalException} resolves the future
+     * with that failure, and a non-terminal throwable is governed by `$options`' retry
+     * policy — without a bounded policy it propagates from this call and the whole
+     * attempt is retried by the runtime.
+     *
      * @param callable():mixed $action
      */
-    public function runAsync(string $name, callable $action): DurableFuture;
+    public function runAsync(string $name, callable $action, ?RunOptions $options = null): DurableFuture;
 
     /** Suspends the invocation for the given duration using a durable timer. */
     public function sleep(float $seconds): void;

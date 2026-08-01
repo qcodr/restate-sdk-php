@@ -8,10 +8,6 @@
 [![Total Downloads](https://img.shields.io/packagist/dt/qcodr/restate-sdk-php.svg)](https://packagist.org/packages/qcodr/restate-sdk-php)
 [![PHP Version](https://img.shields.io/packagist/php-v/qcodr/restate-sdk-php.svg)](https://packagist.org/packages/qcodr/restate-sdk-php)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-<!-- Code quality grade — connect the repo on https://app.codacy.com, then replace
-     CODACY_PROJECT_ID with the project id from the badge snippet and uncomment:
-[![Codacy Badge](https://app.codacy.com/project/badge/Grade/CODACY_PROJECT_ID)](https://app.codacy.com/gh/qcodr/restate-sdk-php/dashboard)
--->
 
 A pure-PHP SDK for [Restate](https://restate.dev) — durable execution for
 **Services**, **Virtual Objects**, and **Workflows**. It mirrors the
@@ -231,6 +227,19 @@ and scale across cores like a Swoole worker pool:
 
 ```php
 (new AmpStreamingServer($endpoint))->listen('0.0.0.0', 9080, workers: 8); // 0 = one per CPU
+```
+
+Its connection, concurrency and idle ceilings default to values sized for the Restate
+runtime as the only peer — many long-lived, deliberately idle streams from one IP, which
+amphp's own defaults reject. That is not a general hardening posture: if the endpoint is
+reachable by anything other than your runtime (especially without `identityKey()`),
+tighten them:
+
+```php
+new AmpStreamingServer($endpoint, limits: new ServerLimits(
+    connectionLimitPerIp: 200,
+    streamIdleTimeoutSeconds: 300,
+));
 ```
 
 The same framework-agnostic core is also hostable request/response via the **Swoole**
