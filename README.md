@@ -233,6 +233,19 @@ and scale across cores like a Swoole worker pool:
 (new AmpStreamingServer($endpoint))->listen('0.0.0.0', 9080, workers: 8); // 0 = one per CPU
 ```
 
+Its connection, concurrency and idle ceilings default to values sized for the Restate
+runtime as the only peer — many long-lived, deliberately idle streams from one IP, which
+amphp's own defaults reject. That is not a general hardening posture: if the endpoint is
+reachable by anything other than your runtime (especially without `identityKey()`),
+tighten them:
+
+```php
+new AmpStreamingServer($endpoint, limits: new ServerLimits(
+    connectionLimitPerIp: 200,
+    streamIdleTimeoutSeconds: 300,
+));
+```
+
 The same framework-agnostic core is also hostable request/response via the **Swoole**
 server (`Qcodr\Restate\Sdk\Server\SwooleServer`, needs `ext-swoole`), a **PSR-15** adapter
 (`Qcodr\Restate\Sdk\Server\Psr15Handler`) in any Slim/Mezzio stack, on **AWS Lambda**
