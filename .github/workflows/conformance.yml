@@ -2,17 +2,15 @@ name: Conformance
 
 # The cross-SDK conformance suite (restatedev/e2e sdk-tests) is heavy — it boots a real
 # Restate runtime + the PHP service image via Testcontainers — so it does NOT run on every
-# PR. It runs on pushes to main, on demand, and weekly. GitHub runners have AVX2, so the
+# PR. It runs on pushes to main, and on demand (workflow_dispatch, e.g. against a branch
+# before merging). No schedule: a scheduled workflow is disabled by GitHub after 60 days
+# without repository activity. GitHub runners have AVX2, so the
 # new suite's Restate >= 1.6 runtime works here (unlike AVX2-free dev hosts, which use the
 # archived v3.4 fallback documented in conformance/README.md).
 on:
   push:
     branches: [main]
-  pull_request:
-    types: [labeled]
   workflow_dispatch:
-  schedule:
-    - cron: '0 6 * * 1' # Mondays 06:00 UTC
 
 permissions:
   contents: read
@@ -24,9 +22,6 @@ concurrency:
 jobs:
   conformance:
     name: e2e/sdk-tests (default, bidi V7)
-    # On PRs, only run when explicitly labelled `conformance` (the suite is too slow to
-    # gate every PR); always run on push/dispatch/schedule.
-    if: github.event_name != 'pull_request' || github.event.label.name == 'conformance'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
