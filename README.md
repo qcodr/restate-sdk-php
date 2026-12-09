@@ -302,7 +302,7 @@ composer test          # vendor/bin/phpunit --testsuite unit
 End-to-end verification is the **official cross-SDK conformance suite**
 ([`restatedev/e2e`](https://github.com/restatedev/e2e/tree/main/sdk-tests)) — the same
 battery every Restate SDK runs. It boots a real Restate runtime + a PHP image of the
-standard test-services and drives them (needs JDK ≥ 21 + an AVX2 host):
+standard test-services and drives them (needs JDK ≥ 25 + an AVX2 host):
 
 ```bash
 make conformance               # downloads the suite, builds the images, runs `default`
