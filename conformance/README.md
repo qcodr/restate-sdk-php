@@ -23,7 +23,7 @@ ordering case; in-flight deployment upgrade; V7 scoped concurrency / virtual que
 
 ## Run it
 
-Requires **JDK ≥ 21** + Docker, and an **AVX2** host (the suite's Restate ≥ 1.6 runtime
+Requires **JDK ≥ 25** + Docker, and an **AVX2** host (the suite's Restate ≥ 1.6 runtime
 SIGILLs on older CPUs — see the fallback below). `make conformance` downloads the suite
 jar, builds the V7-enabled runtime (`Dockerfile.restate-v7`) and the bidi service image
 (`Dockerfile.amp`), and runs the `default` config:

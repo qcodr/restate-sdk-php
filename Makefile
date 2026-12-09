@@ -92,7 +92,7 @@ examples:
 # --- Cross-SDK conformance (official restatedev/e2e sdk-tests) ------------
 # The primary path runs the actively-maintained restatedev/e2e suite against the
 # bidi (amphp) transport on a V7-enabled runtime — the SDK's default transport,
-# where Cancellation / KillInvocation / Signals pass. Needs JDK >= 21 and an AVX2
+# where Cancellation / KillInvocation / Signals pass. Needs JDK >= 25 and an AVX2
 # host (Restate >= 1.6). The archived sdk-test-suite v3.4 + Restate 1.5.2 offline
 # fallback for AVX2-free hosts is documented in conformance/README.md.
 SUITE_VERSION    ?= v2.2

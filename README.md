@@ -302,7 +302,7 @@ composer test          # vendor/bin/phpunit --testsuite unit
 End-to-end verification is the **official cross-SDK conformance suite**
 ([`restatedev/e2e`](https://github.com/restatedev/e2e/tree/main/sdk-tests)) — the same
 battery every Restate SDK runs. It boots a real Restate runtime + a PHP image of the
-standard test-services and drives them (needs JDK ≥ 21 + an AVX2 host):
+standard test-services and drives them (needs JDK ≥ 25 + an AVX2 host):
 
 ```bash
 make conformance               # downloads the suite, builds the images, runs `default`
@@ -344,10 +344,10 @@ make sast      # psalm taint analysis (SAST)             (== composer sast)
 make check     # lint + sast + unit tests (pre-commit)   (== composer check)
 ```
 
-> The Compose file pins `restatedev/restate:1.5.2` (the last AVX2-free image, so it
-> runs on older hardware); it already serves the bidi examples. Override with
-> `RESTATE_IMAGE=...` for a newer runtime — V7 cancellation/signals over bidi needs
-> ≥ 1.7 (which needs AVX2), as covered in [`conformance/README.md`](conformance/README.md).
+> The Compose file pins `restatedev/restate:1.8.1`, which negotiates service protocol
+> V7 (cancellation/signals over bidi) by default. Restate ≥ 1.6 needs AVX2; on older
+> hardware override with `RESTATE_IMAGE=docker.io/restatedev/restate:1.5.2`, as covered
+> in [`conformance/README.md`](conformance/README.md).
 
 ## Architecture
 
