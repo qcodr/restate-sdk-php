@@ -1,9 +1,9 @@
 services:
   restate:
-    # Default pins 1.5.2 (last AVX2-free runtime) — it serves the bidi examples fine.
-    # Override for a newer runtime, e.g. V7 cancellation/signals over bidi needs >=1.7:
-    #   RESTATE_IMAGE=docker.io/restatedev/restate:1.7.0 docker compose up
-    image: ${RESTATE_IMAGE:-docker.io/restatedev/restate:1.5.2}
+    # Default pins 1.8.1, which negotiates service protocol V7 by default (needs AVX2).
+    # On an AVX2-free host, override with the last AVX2-free runtime:
+    #   RESTATE_IMAGE=docker.io/restatedev/restate:1.5.2 docker compose up
+    image: ${RESTATE_IMAGE:-docker.io/restatedev/restate:1.8.1}
     ports:
       - "8080:8080"   # ingress
       - "9070:9070"   # admin
