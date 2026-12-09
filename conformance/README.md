@@ -55,8 +55,9 @@ failed/was skipped — copy entries into `exclusions.yaml` to baseline new gaps.
 
 ## CI
 
-`.github/workflows/conformance.yml` runs the same `make conformance` on pushes to `main`,
-weekly, on demand (`workflow_dispatch`), and on PRs labelled `conformance`. GitHub runners
+`.github/workflows/conformance.yml` runs the same `make conformance` on pushes to `main`
+and on demand (`workflow_dispatch` — run it against a branch to check a PR before merging,
+`gh workflow run conformance.yml --ref <branch>`). GitHub runners
 have AVX2, so the ≥ 1.6 runtime works there. The suite is too heavy to gate every PR, so it
 is not in the main `CI` workflow.
 
